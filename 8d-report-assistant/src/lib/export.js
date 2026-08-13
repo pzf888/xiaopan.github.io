@@ -135,6 +135,29 @@ export async function exportDocx(report) {
 
 /* ------------------------------- PDF ------------------------------- */
 // 通过 html2canvas 截取预览区域生成 PDF，避免中文字体缺失导致乱码
+
+// 在理想分页位置附近向上寻找一条“空白扫描线”，避免把表格行从中间切断
+function findBreak(canvas, ctx, idealY, maxLift) {
+  const minY = Math.max(1, Math.floor(idealY - maxLift))
+  const { width } = canvas
+  const step = Math.max(1, Math.floor(width / 240))
+  for (let y = Math.floor(idealY); y >= minY; y--) {
+    const row = ctx.getImageData(0, y, width, 1).data
+    let blank = true
+    for (let x = 0; x < width; x += step) {
+      const i = x * 4
+      // 亮度低于阈值视为文字内容；浅灰表格线不算
+      const lum = 0.299 * row[i] + 0.587 * row[i + 1] + 0.114 * row[i + 2]
+      if (lum < 200) {
+        blank = false
+        break
+      }
+    }
+    if (blank) return y
+  }
+  return Math.floor(idealY)
+}
+
 export async function exportPdf(report, element) {
   if (!element) throw new Error('缺少用于生成 PDF 的预览节点')
 
@@ -151,20 +174,35 @@ export async function exportPdf(report, element) {
   const pageH = pdf.internal.pageSize.getHeight()
   const margin = 10
   const imgW = pageW - margin * 2
-  const imgH = (canvas.height * imgW) / canvas.width
-  const imgData = canvas.toDataURL('image/jpeg', 0.92)
+  const usableH = pageH - margin * 2
 
-  let remaining = imgH
-  let position = margin
+  // 每页可容纳的画布像素高度
+  const pageCanvasH = (canvas.width * usableH) / imgW
+  const ctx = canvas.getContext('2d', { willReadFrequently: true })
 
-  pdf.addImage(imgData, 'JPEG', margin, position, imgW, imgH)
-  remaining -= pageH - margin * 2
+  const slice = document.createElement('canvas')
+  const sliceCtx = slice.getContext('2d')
 
-  while (remaining > 0) {
-    pdf.addPage()
-    position = margin - (imgH - remaining) - margin
-    pdf.addImage(imgData, 'JPEG', margin, position, imgW, imgH)
-    remaining -= pageH - margin * 2
+  let y = 0
+  let first = true
+  while (y < canvas.height) {
+    let end = Math.min(canvas.height, y + pageCanvasH)
+    if (end < canvas.height) {
+      end = findBreak(canvas, ctx, end, pageCanvasH * 0.2)
+      if (end <= y) end = Math.min(canvas.height, y + pageCanvasH)
+    }
+
+    const h = end - y
+    slice.width = canvas.width
+    slice.height = h
+    sliceCtx.fillStyle = '#ffffff'
+    sliceCtx.fillRect(0, 0, slice.width, slice.height)
+    sliceCtx.drawImage(canvas, 0, y, canvas.width, h, 0, 0, canvas.width, h)
+
+    if (!first) pdf.addPage()
+    pdf.addImage(slice.toDataURL('image/jpeg', 0.92), 'JPEG', margin, margin, imgW, (h * imgW) / canvas.width)
+    first = false
+    y = end
   }
 
   const bytes = new Uint8Array(pdf.output('arraybuffer'))
