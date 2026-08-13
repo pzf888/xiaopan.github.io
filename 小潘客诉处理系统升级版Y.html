@@ -4,10 +4,14 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>小潘客诉管理系统</title>
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline' https://cdn.tailwindcss.com https://cdn.jsdelivr.net https://cdn.sheetjs.com; style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; font-src https://cdn.jsdelivr.net; img-src 'self' data:; connect-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'">
     <script src="https://cdn.tailwindcss.com"></script>
-    <link href="https://cdn.jsdelivr.net/npm/font-awesome@4.7.0/css/font-awesome.min.css" rel="stylesheet">
-    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.8/dist/chart.umd.min.js"></script>
-    <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+    <link href="https://cdn.jsdelivr.net/npm/font-awesome@4.7.0/css/font-awesome.min.css" rel="stylesheet"
+        integrity="sha384-wvfXpqpZZVQGK6TAh5PVlGOfQNHSoD2xbE+QkPxCAFlNEevoEH3Sl0sibVcOQVnN" crossorigin="anonymous">
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.8/dist/chart.umd.min.js"
+        integrity="sha384-T/4KgSWuZEPozpPz7rnnp/5lDSnpY1VPJCojf1S81uTHS1E38qgLfMgVsAeRCWc4" crossorigin="anonymous"></script>
+    <script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"
+        integrity="sha384-EnyY0/GSHQGSxSgMwaIPzSESbqoOLSexfnSMN2AP+39Ckmn92stwABZynq1JyzdT" crossorigin="anonymous"></script>
     <script>
         tailwind.config = {
             theme: {
@@ -150,7 +154,7 @@
                         <span class="absolute inset-y-0 left-0 flex items-center pl-3 text-neutral-500">
                             <i class="fa fa-lock"></i>
                         </span>
-                        <input type="password" id="register-password" name="register-password" required
+                        <input type="password" id="register-password" name="register-password" required minlength="8"
                             class="w-full pl-10 pr-10 py-2 border border-neutral-300 rounded-lg focus:ring-2 focus:ring-primary/50 focus:border-primary outline-none transition-custom"
                             placeholder="请设置密码">
                         <button type="button" id="toggle-register-password" class="absolute inset-y-0 right-0 flex items-center pr-3 text-neutral-500">
@@ -543,7 +547,7 @@
                     
                     <div>
                         <label for="new-password" class="block text-sm font-medium text-neutral-700 mb-1">新密码 <span class="text-danger">*</span></label>
-                        <input type="password" id="new-password" name="new-password" required
+                        <input type="password" id="new-password" name="new-password" required minlength="8"
                             class="w-full px-4 py-2 border border-neutral-300 rounded-lg focus:ring-2 focus:ring-primary/50 focus:border-primary outline-none transition-custom"
                             placeholder="请输入新密码">
                     </div>
@@ -587,6 +591,82 @@
             editingId: null,
             detailId: null
         };
+        
+        const PASSWORD_MIN_LENGTH = 8;
+        const PBKDF2_ITERATIONS = 210000;
+        const HTML_ESCAPES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;', '`': '&#96;' };
+        
+        // 转义用户输入，避免注入 HTML/脚本（XSS）
+        function escapeHtml(value) {
+            return String(value === null || value === undefined ? '' : value)
+                .replace(/[&<>"'`]/g, ch => HTML_ESCAPES[ch]);
+        }
+        
+        // 只允许内嵌的图片 data URL，阻止 javascript: 等危险来源
+        function safeImageSrc(src) {
+            const value = String(src || '');
+            return /^data:image\/(png|jpe?g|gif|webp|bmp|avif);base64,[A-Za-z0-9+/=]+$/i.test(value.replace(/\s+/g, '')) ? value : '';
+        }
+        
+        // 口令散列（PBKDF2-SHA256），不再保存明文密码
+        function getSubtleCrypto() {
+            return window.crypto && window.crypto.subtle ? window.crypto : null;
+        }
+        
+        function bytesToBase64(bytes) {
+            let binary = '';
+            bytes.forEach(b => { binary += String.fromCharCode(b); });
+            return btoa(binary);
+        }
+        
+        function base64ToBytes(value) {
+            return Uint8Array.from(atob(value), ch => ch.charCodeAt(0));
+        }
+        
+        async function derivePasswordHash(password, saltBytes, iterations) {
+            const cryptoObj = getSubtleCrypto();
+            const keyMaterial = await cryptoObj.subtle.importKey(
+                'raw', new TextEncoder().encode(password), 'PBKDF2', false, ['deriveBits']);
+            const bits = await cryptoObj.subtle.deriveBits(
+                { name: 'PBKDF2', salt: saltBytes, iterations, hash: 'SHA-256' }, keyMaterial, 256);
+            return bytesToBase64(new Uint8Array(bits));
+        }
+        
+        async function setUserPassword(user, password) {
+            const salt = getSubtleCrypto().getRandomValues(new Uint8Array(16));
+            user.passwordSalt = bytesToBase64(salt);
+            user.passwordIterations = PBKDF2_ITERATIONS;
+            user.passwordHash = await derivePasswordHash(password, salt, PBKDF2_ITERATIONS);
+            delete user.password;
+        }
+        
+        function constantTimeEquals(a, b) {
+            if (a.length !== b.length) return false;
+            let diff = 0;
+            for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+            return diff === 0;
+        }
+        
+        async function verifyUserPassword(user, password) {
+            if (user.passwordHash && user.passwordSalt) {
+                const hash = await derivePasswordHash(
+                    password, base64ToBytes(user.passwordSalt), user.passwordIterations || PBKDF2_ITERATIONS);
+                return constantTimeEquals(hash, user.passwordHash);
+            }
+            // 兼容历史明文密码：校验通过后立即升级为散列存储
+            if (typeof user.password === 'string' && constantTimeEquals(user.password, password)) {
+                await setUserPassword(user, password);
+                saveData();
+                return true;
+            }
+            return false;
+        }
+        
+        function requireCrypto() {
+            if (getSubtleCrypto()) return true;
+            showToast('当前环境不支持安全加密，请通过 HTTPS 或 localhost 访问本系统', true);
+            return false;
+        }
         
         // DOM 元素
         const elements = {
@@ -713,7 +793,13 @@
             
             if (savedUsers) appState.users = JSON.parse(savedUsers);
             if (savedComplaints) appState.complaints = JSON.parse(savedComplaints);
-            if (currentUser) appState.currentUser = JSON.parse(currentUser);
+            
+            // 会话只保留工号和姓名，且必须对应一个已注册用户
+            if (currentUser) {
+                const session = JSON.parse(currentUser);
+                const user = appState.users.find(u => u.id === session.id);
+                appState.currentUser = user ? { id: user.id, name: user.name } : null;
+            }
         }
         
         // 保存数据到本地存储
@@ -721,7 +807,12 @@
             localStorage.setItem('cms_users', JSON.stringify(appState.users));
             localStorage.setItem('cms_complaints', JSON.stringify(appState.complaints));
             if (appState.currentUser) {
-                localStorage.setItem('cms_currentUser', JSON.stringify(appState.currentUser));
+                localStorage.setItem('cms_currentUser', JSON.stringify({
+                    id: appState.currentUser.id,
+                    name: appState.currentUser.name
+                }));
+            } else {
+                localStorage.removeItem('cms_currentUser');
             }
         }
         
@@ -970,9 +1061,10 @@
                 }
                 
                 // 不良照片显示
-                const photoHtml = complaint.imageData ? 
+                const thumbnailSrc = safeImageSrc(complaint.imageData);
+                const photoHtml = thumbnailSrc ? 
                     `<div class="relative group">
-                        <img src="${complaint.imageData}" alt="不良照片缩略图" class="w-12 h-12 object-cover rounded border border-neutral-200">
+                        <img src="${thumbnailSrc}" alt="不良照片缩略图" class="w-12 h-12 object-cover rounded border border-neutral-200">
                         <div class="absolute inset-0 bg-black/70 rounded flex items-center justify-center opacity-0 group-hover:opacity-100 transition-custom">
                             <i class="fa fa-search-plus text-white"></i>
                         </div>
@@ -980,26 +1072,26 @@
                     `<span class="text-neutral-400 text-sm">无照片</span>`;
                 
                 tr.innerHTML = `
-                    <td class="px-5 py-4">${complaint.customerName}</td>
-                    <td class="px-5 py-4">${complaint.productModel}</td>
+                    <td class="px-5 py-4">${escapeHtml(complaint.customerName)}</td>
+                    <td class="px-5 py-4">${escapeHtml(complaint.productModel)}</td>
                     <td class="px-5 py-4">
                         <span class="type-badge ${typeClass}">${typeText}</span>
                     </td>
-                    <td class="px-5 py-4">${complaint.floor}楼</td>
+                    <td class="px-5 py-4">${escapeHtml(complaint.floor)}楼</td>
                     <td class="px-5 py-4">${photoHtml}</td>
-                    <td class="px-5 py-4">${creatorName}</td>
+                    <td class="px-5 py-4">${escapeHtml(creatorName)}</td>
                     <td class="px-5 py-4">
                         <span class="type-badge ${statusClass}">${statusText}</span>
                     </td>
                     <td class="px-5 py-4">
                         <div class="flex space-x-2">
-                            <button class="view-btn text-primary hover:text-primary/80 p-1" data-id="${complaint.id}" title="查看">
+                            <button class="view-btn text-primary hover:text-primary/80 p-1" data-id="${escapeHtml(complaint.id)}" title="查看">
                                 <i class="fa fa-eye"></i>
                             </button>
-                            <button class="edit-btn text-warning hover:text-warning/80 p-1" data-id="${complaint.id}" title="编辑">
+                            <button class="edit-btn text-warning hover:text-warning/80 p-1" data-id="${escapeHtml(complaint.id)}" title="编辑">
                                 <i class="fa fa-edit"></i>
                             </button>
-                            <button class="delete-btn text-danger hover:text-danger/80 p-1" data-id="${complaint.id}" title="删除">
+                            <button class="delete-btn text-danger hover:text-danger/80 p-1" data-id="${escapeHtml(complaint.id)}" title="删除">
                                 <i class="fa fa-trash-o"></i>
                             </button>
                         </div>
@@ -1093,9 +1185,10 @@
             elements.status.value = complaint.status || 'pending';
             
             // 如果有图片，显示预览
-            if (complaint.imageData) {
-                appState.imageData = complaint.imageData;
-                elements.imagePreview.src = complaint.imageData;
+            const imageSrc = safeImageSrc(complaint.imageData);
+            if (imageSrc) {
+                appState.imageData = imageSrc;
+                elements.imagePreview.src = imageSrc;
                 elements.previewContainer.classList.remove('hidden');
             }
         }
@@ -1103,6 +1196,11 @@
         // 保存客诉
         function saveComplaint(e) {
             e.preventDefault();
+            
+            if (!appState.currentUser) {
+                showToast('请先登录', true);
+                return;
+            }
             
             // 获取表单数据
             const id = elements.complaintId.value || generateId();
@@ -1217,16 +1315,18 @@
                 });
             };
             
+            const detailImageSrc = safeImageSrc(complaint.imageData);
+            
             // 填充详情内容
             elements.detailContent.innerHTML = `
                 <div class="grid grid-cols-1 md:grid-cols-2 gap-5">
                     <div>
                         <h3 class="text-sm text-neutral-500 mb-1">客户名称</h3>
-                        <p class="font-medium">${complaint.customerName}</p>
+                        <p class="font-medium">${escapeHtml(complaint.customerName)}</p>
                     </div>
                     <div>
                         <h3 class="text-sm text-neutral-500 mb-1">机种型号</h3>
-                        <p class="font-medium">${complaint.productModel}</p>
+                        <p class="font-medium">${escapeHtml(complaint.productModel)}</p>
                     </div>
                     <div>
                         <h3 class="text-sm text-neutral-500 mb-1">客诉类型</h3>
@@ -1234,11 +1334,11 @@
                     </div>
                     <div>
                         <h3 class="text-sm text-neutral-500 mb-1">所属楼层</h3>
-                        <p class="font-medium">${complaint.floor}楼</p>
+                        <p class="font-medium">${escapeHtml(complaint.floor)}楼</p>
                     </div>
                     <div>
                         <h3 class="text-sm text-neutral-500 mb-1">创建人</h3>
-                        <p class="font-medium">${creatorName}</p>
+                        <p class="font-medium">${escapeHtml(creatorName)}</p>
                     </div>
                     <div>
                         <h3 class="text-sm text-neutral-500 mb-1">处理状态</h3>
@@ -1257,22 +1357,22 @@
                 <!-- 不良照片展示 -->
                 <div>
                     <h3 class="text-sm text-neutral-500 mb-1">不良照片</h3>
-                    <img src="${complaint.imageData}" alt="不良照片" class="max-w-full rounded-lg border border-neutral-200 cursor-zoom-in" id="detail-image">
+                    <img src="${detailImageSrc}" alt="不良照片" class="max-w-full rounded-lg border border-neutral-200 cursor-zoom-in" id="detail-image">
                 </div>
                 
                 <div>
                     <h3 class="text-sm text-neutral-500 mb-1">问题描述</h3>
-                    <p class="whitespace-pre-line p-3 bg-neutral-50 rounded-lg">${complaint.description}</p>
+                    <p class="whitespace-pre-line p-3 bg-neutral-50 rounded-lg">${escapeHtml(complaint.description)}</p>
                 </div>
                 
                 <div>
                     <h3 class="text-sm text-neutral-500 mb-1">原因分析</h3>
-                    <p class="whitespace-pre-line p-3 bg-neutral-50 rounded-lg">${complaint.causeAnalysis || '未填写'}</p>
+                    <p class="whitespace-pre-line p-3 bg-neutral-50 rounded-lg">${escapeHtml(complaint.causeAnalysis || '未填写')}</p>
                 </div>
                 
                 <div>
                     <h3 class="text-sm text-neutral-500 mb-1">改善对策</h3>
-                    <p class="whitespace-pre-line p-3 bg-neutral-50 rounded-lg">${complaint.improvement || '未填写'}</p>
+                    <p class="whitespace-pre-line p-3 bg-neutral-50 rounded-lg">${escapeHtml(complaint.improvement || '未填写')}</p>
                 </div>
             `;
             
@@ -1286,7 +1386,7 @@
                     <button class="absolute top-4 right-4 text-white text-2xl hover:text-neutral-300">
                         <i class="fa fa-times"></i>
                     </button>
-                    <img src="${complaint.imageData}" alt="不良照片大图" class="max-h-[90vh] max-w-[90vw] object-contain">
+                    <img src="${detailImageSrc}" alt="不良照片大图" class="max-h-[90vh] max-w-[90vw] object-contain">
                 `;
                 document.body.appendChild(overlay);
                 document.body.style.overflow = 'hidden';
@@ -1408,26 +1508,34 @@
         
         // 生成唯一ID
         function generateId() {
-            return Date.now().toString(36) + Math.random().toString(36).substr(2, 5);
+            if (window.crypto && window.crypto.getRandomValues) {
+                const bytes = window.crypto.getRandomValues(new Uint8Array(8));
+                return Date.now().toString(36) + '-' +
+                    Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+            }
+            return Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
         }
         
         // 登录处理
-        function handleLogin(e) {
+        async function handleLogin(e) {
             e.preventDefault();
             
             const employeeId = elements.employeeId.value.trim();
-            const password = elements.password.value.trim();
+            const password = elements.password.value;
             
             if (!employeeId || !password) {
                 showToast('请输入工号和密码', true);
                 return;
             }
             
-            // 查找用户
-            const user = appState.users.find(u => u.id === employeeId && u.password === password);
+            if (!requireCrypto()) return;
             
-            if (user) {
-                appState.currentUser = user;
+            // 查找用户并校验口令散列
+            const user = appState.users.find(u => u.id === employeeId);
+            const authenticated = user ? await verifyUserPassword(user, password) : false;
+            
+            if (authenticated) {
+                appState.currentUser = { id: user.id, name: user.name };
                 saveData();
                 elements.loginModal.classList.add('hidden');
                 elements.appContainer.classList.remove('hidden');
@@ -1440,15 +1548,20 @@
         }
         
         // 注册处理
-        function handleRegister(e) {
+        async function handleRegister(e) {
             e.preventDefault();
             
             const id = elements.registerId.value.trim();
             const name = elements.registerName.value.trim();
-            const password = elements.registerPassword.value.trim();
+            const password = elements.registerPassword.value;
             
             if (!id || !name || !password) {
                 showToast('请填写所有字段', true);
+                return;
+            }
+            
+            if (password.length < PASSWORD_MIN_LENGTH) {
+                showToast(`密码长度至少为 ${PASSWORD_MIN_LENGTH} 位`, true);
                 return;
             }
             
@@ -1458,8 +1571,11 @@
                 return;
             }
             
-            // 创建新用户
-            const newUser = { id, name, password };
+            if (!requireCrypto()) return;
+            
+            // 创建新用户（只保存口令散列）
+            const newUser = { id, name };
+            await setUserPassword(newUser, password);
             appState.users.push(newUser);
             saveData();
             
@@ -1505,8 +1621,12 @@
             }
             
             // 更新用户信息
-            const userIndex = appState.users.findIndex(u => u.id === appState.currentUser.id);
-            appState.users[userIndex].name = name;
+            const user = appState.users.find(u => u.id === appState.currentUser.id);
+            if (!user) {
+                showToast('用户不存在，请重新登录', true);
+                return;
+            }
+            user.name = name;
             appState.currentUser.name = name;
             
             saveData();
@@ -1516,12 +1636,17 @@
         }
         
         // 保存新密码
-        function saveNewPassword(e) {
+        async function saveNewPassword(e) {
             e.preventDefault();
             
-            const currentPassword = elements.currentPassword.value.trim();
-            const newPassword = elements.newPassword.value.trim();
-            const confirmPassword = elements.confirmPassword.value.trim();
+            if (!appState.currentUser) {
+                showToast('请先登录', true);
+                return;
+            }
+            
+            const currentPassword = elements.currentPassword.value;
+            const newPassword = elements.newPassword.value;
+            const confirmPassword = elements.confirmPassword.value;
             
             if (!currentPassword || !newPassword || !confirmPassword) {
                 showToast('请填写所有字段', true);
@@ -1533,15 +1658,21 @@
                 return;
             }
             
-            if (currentPassword !== appState.currentUser.password) {
+            if (newPassword.length < PASSWORD_MIN_LENGTH) {
+                showToast(`新密码长度至少为 ${PASSWORD_MIN_LENGTH} 位`, true);
+                return;
+            }
+            
+            if (!requireCrypto()) return;
+            
+            const user = appState.users.find(u => u.id === appState.currentUser.id);
+            if (!user || !await verifyUserPassword(user, currentPassword)) {
                 showToast('当前密码不正确', true);
                 return;
             }
             
             // 更新密码
-            const userIndex = appState.users.findIndex(u => u.id === appState.currentUser.id);
-            appState.users[userIndex].password = newPassword;
-            appState.currentUser.password = newPassword;
+            await setUserPassword(user, newPassword);
             
             saveData();
             elements.passwordForm.reset();
@@ -1581,8 +1712,13 @@
         
         // 处理粘贴的图片数据
         function handleImageData(dataUrl) {
-            appState.imageData = dataUrl;
-            elements.imagePreview.src = dataUrl;
+            const safeSrc = safeImageSrc(dataUrl);
+            if (!safeSrc) {
+                showToast('图片格式不受支持', true);
+                return;
+            }
+            appState.imageData = safeSrc;
+            elements.imagePreview.src = safeSrc;
             elements.previewContainer.classList.remove('hidden');
             showToast('图片上传成功');
         }
