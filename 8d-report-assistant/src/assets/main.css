@@ -1,0 +1,66 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+html,
+body,
+#app {
+  height: 100%;
+}
+
+body {
+  font-family: 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', system-ui, -apple-system, sans-serif;
+  margin: 0;
+  overflow: hidden;
+}
+
+@layer components {
+  .field-input {
+    @apply w-full rounded-md border border-base-500 bg-base-800 px-3 py-2 text-sm text-slate-100
+      placeholder:text-slate-500 outline-none transition
+      focus:border-accent focus:ring-1 focus:ring-accent;
+  }
+
+  .btn {
+    @apply inline-flex items-center gap-1.5 rounded-md px-3 py-2 text-sm font-medium transition
+      disabled:cursor-not-allowed disabled:opacity-50;
+  }
+
+  .btn-primary {
+    @apply btn bg-accent text-white hover:bg-accent-soft;
+  }
+
+  .btn-ghost {
+    @apply btn border border-base-500 bg-base-700 text-slate-200 hover:border-accent hover:text-white;
+  }
+
+  .btn-danger {
+    @apply btn border border-red-900/60 bg-red-900/30 text-red-300 hover:bg-red-900/50;
+  }
+
+  .card {
+    @apply rounded-lg border border-base-600 bg-base-800;
+  }
+}
+
+/* 深色滚动条 */
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-track {
+  background: #161a21;
+}
+::-webkit-scrollbar-thumb {
+  background: #3a4351;
+  border-radius: 6px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #4f8cff;
+}
+
+/* 日期选择器图标在深色主题下反色显示 */
+input[type='date']::-webkit-calendar-picker-indicator {
+  filter: invert(0.8);
+  cursor: pointer;
+}
